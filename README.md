@@ -9,6 +9,8 @@ A **Type password** button is always there.
 Enrollment is a native Omarchy overlay — **Setup → Security → Face Unlock** —
 driven by the same daemon that unlocks the session. There is no separate web app.
 
+![Face Unlock over the desktop](docs/ui.jpg)
+
 ## Install
 
 This is a normal Omarchy shell plugin (a git repo with `manifest.json` at the

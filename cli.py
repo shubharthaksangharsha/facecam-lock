@@ -19,6 +19,8 @@ facecam-lock command line.
   facecam-lock guard on | off | status | test [--image FILE ...] | log | clear
                             anti-spoof: after an unlock, Gemini checks that the face was a live
                             person and not a phone or photo; if not, the session locks again
+  facecam-lock api tools|get|scan|stop|lock|guard|person
+                            JSON for an agent. One object on stdout. "ok": false is a failure.
 """
 
 import argparse
@@ -64,7 +66,7 @@ def print_status() -> None:
         ("Profile", f"{storage.get_display_name(profile)} ({len(profile.get('exemplars', []))} photos)" if profile else "not enrolled"),
         ("Threshold", settings.get("threshold")),
         ("Attempts", f"{settings.get('max_attempts')} x {settings.get('attempt_timeout_sec')}s"),
-        ("Camera", f"/dev/video{settings.get('camera_index')}"),
+        ("Camera", settings.get("camera_choice") or "Logitech when plugged in"),
         ("Daemon", "running" if send("ping") else "not running"),
         ("PAM hook", "configured" if pam.exists() and "facecam" in pam.read_text(errors="ignore") else "missing"),
         ("People", ", ".join(p["display_name"] for p in storage.list_people()) or "none"),
@@ -329,7 +331,150 @@ def guard_command(argv) -> None:
     sys.exit(0 if reply.get("ok") else 1)
 
 
+def emit(payload: dict, code: int = 0) -> None:
+    if payload.get("ok") is False and payload.get("error"):
+        print(payload["error"], file=sys.stderr)
+    print(json.dumps(payload))
+    raise SystemExit(code)
+
+
+def people_public(storage) -> list:
+    rows = []
+    for person in storage.list_people():
+        profile = person.get("profile") or {}
+        rows.append({
+            "id": person.get("id"),
+            "name": person.get("display_name") or "",
+            "samples": len(profile.get("exemplars") or []),
+            "hasPhoto": bool(person.get("avatar")),
+        })
+    return rows
+
+
+def status_payload() -> dict:
+    from core import guard as G
+    from core.storage import StorageManager
+    storage = StorageManager()
+    profile = storage.get_profile()
+    settings = storage.get_settings()
+    keys = G.load_keys()
+    pam = Path("/etc/pam.d/omarchy-lock-fingerprint")
+    return {
+        "ok": True,
+        "enrolled": bool(profile),
+        "displayName": storage.get_display_name(profile) if profile else "",
+        "samples": len((profile or {}).get("exemplars") or []),
+        "threshold": settings.get("threshold"),
+        "maxAttempts": settings.get("max_attempts"),
+        "attemptTimeoutSec": settings.get("attempt_timeout_sec"),
+        "camera": settings.get("camera_choice") or "",
+        "daemon": "running" if send("ping") else "stopped",
+        "pam": pam.exists() and "facecam" in pam.read_text(errors="ignore"),
+        "startupLock": bool(settings.get("lock_on_startup")),
+        "bootUnlock": "tpm" if Path("/etc/facecam-lock/boot-unlock.conf").exists() else "disk-password",
+        "people": people_public(storage),
+        "guard": {
+            "enabled": bool(settings.get("guard_enabled") and keys),
+            "keyCount": len(keys),
+            "models": list(G.configured_models()),
+            "minConfidence": float(settings.get("guard_min_confidence", 0.8)),
+            "failClosed": bool(settings.get("guard_fail_closed")),
+            "lockdown": (RUNTIME_DIR / "guard.lockdown").exists(),
+        },
+    }
+
+
+FACECAM_TOOLS = {
+    "name": "facecam-lock",
+    "description": (
+        "Read and control FaceCam Lock. Enrollment, welcome photos, and the TPM boot "
+        "switch stay on the human commands. This API does not print face data or API keys."
+    ),
+    "tools": [
+        {"name": "facecam_get", "description": "Enrollment, people, daemon, and anti-spoof state.", "command": ["facecam-lock", "api", "get"], "input": {"type": "object"}},
+        {"name": "facecam_scan", "description": "Ask the daemon to scan the camera now.", "command": ["facecam-lock", "api", "scan"], "input": {"type": "object"}},
+        {"name": "facecam_stop", "description": "Stop the current scan.", "command": ["facecam-lock", "api", "stop"], "input": {"type": "object"}},
+        {"name": "facecam_lock", "description": "Lock the session.", "command": ["facecam-lock", "api", "lock"], "destructive": True, "input": {"type": "object"}},
+        {
+            "name": "facecam_guard",
+            "description": "Read or switch the anti-spoof guard. action is status, on, off, or clear.",
+            "command": ["facecam-lock", "api", "guard"],
+            "input": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "on", "off", "clear"]}}},
+        },
+        {
+            "name": "facecam_person_remove",
+            "description": "Remove an extra person. The owner cannot be removed here.",
+            "command": ["facecam-lock", "api", "person"],
+            "destructive": True,
+            "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "action": {"type": "string", "enum": ["remove"]}}},
+        },
+    ],
+}
+
+
+def api_command(argv: list[str]) -> None:
+    command = argv[0] if argv else "tools"
+    body: dict = {}
+    if len(argv) > 1 and argv[1]:
+        try:
+            body = json.loads(argv[1])
+        except json.JSONDecodeError as exc:
+            emit({"ok": False, "error": f"The JSON argument could not be read: {exc}"}, 1)
+        if not isinstance(body, dict):
+            emit({"ok": False, "error": "The JSON argument must be an object"}, 1)
+    if command in ("tools", "schema", "help"):
+        emit(FACECAM_TOOLS)
+    if command == "get":
+        emit(status_payload())
+    if command == "scan":
+        ok = send("scan")
+        emit({"ok": ok, "message": "Scan started." if ok else "The daemon is not running."}, 0 if ok else 1)
+    if command == "stop":
+        ok = send("stop")
+        emit({"ok": ok, "message": "Scan stopped." if ok else "The daemon is not running."}, 0 if ok else 1)
+    if command == "lock":
+        subprocess.run(["omarchy-system-lock"])
+        emit({"ok": True, "message": "Locking the session."})
+    if command == "guard":
+        action = str(body.get("action") or "status")
+        from core import guard as G
+        from core.storage import StorageManager
+        storage = StorageManager()
+        if action == "status":
+            emit(status_payload())
+        if action == "on":
+            if not G.load_keys():
+                emit({"ok": False, "error": "Add a Gemini key first with facecam-lock guard setup."}, 1)
+            storage.save_settings({"guard_enabled": True})
+            emit({"ok": True, "message": "Guard on.", "guard": status_payload()["guard"]})
+        if action == "off":
+            storage.save_settings({"guard_enabled": False})
+            emit({"ok": True, "message": "Guard off.", "guard": status_payload()["guard"]})
+        if action == "clear":
+            sent = send("guard_clear")
+            (RUNTIME_DIR / "guard.lockdown").unlink(missing_ok=True)
+            emit({"ok": True, "message": "Lockdown cleared." if sent else "Lockdown file cleared. The daemon is not running."})
+        emit({"ok": False, "error": "action must be status, on, off, or clear."}, 1)
+    if command == "person":
+        from core.storage import StorageManager
+        storage = StorageManager()
+        if str(body.get("action") or "list") == "list":
+            emit({"ok": True, "people": people_public(storage)})
+        person_id = str(body.get("id") or "")
+        if not person_id:
+            emit({"ok": False, "error": "id is required to remove a person."}, 1)
+        if person_id == "owner":
+            emit({"ok": False, "error": "The owner stays enrolled. Remove them from the Face Unlock panel."}, 1)
+        if storage.delete_person(person_id):
+            emit({"ok": True, "message": f"Removed {person_id}.", "people": people_public(storage)})
+        emit({"ok": False, "error": f"No removable person '{person_id}'."}, 1)
+    emit({"ok": False, "error": "Use: facecam-lock api tools|get|scan|stop|lock|guard|person"}, 1)
+
+
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "api":
+        api_command(sys.argv[2:])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "person":
         person_command(sys.argv[2:])
         return

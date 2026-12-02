@@ -64,6 +64,10 @@ facecam-lock person remove alex
 Photos with several people are fine: enrolled faces are skipped, and samples
 that disagree with the rest are dropped.
 
+**Camera.** A Logitech is used while it is plugged in. With two cameras
+connected, Face Unlock shows them as buttons — click one to keep it. The lock
+screen has a **⇄** button for that unlock only, and does not name the camera.
+
 The lock screen follows your Omarchy theme (lock colours, corner radius,
 accent, Hyprland active-window border). After a failed scan the camera stays
 warm for 8 s (`camera_linger_sec` in `~/.config/facecam-lock/config.json`), so
@@ -129,13 +133,14 @@ with a **Check now** button and the result of the last unlock.
 
 - **Keys** are stored in `~/.config/facecam-lock/guard.env` (mode 600), never in
   this repo. Several keys are rotated automatically when one hits its quota.
-- **Models.** Benchmarked on live and spoofed frames: `gemini-3.5-flash` was
-  right every time, `gemini-3-flash-preview` is about a second quicker and also
-  right, and the flash-lite models false-alarmed or timed out. The chain is
-  `gemini-3.5-flash → gemini-3-flash-preview → gemini-3.5-flash-lite`; when the
-  first is slow (2.5 s) the next is started alongside it and the first answer
-  wins. Override with `GUARD_MODELS=a,b,c` in `guard.env`. Expect a verdict in
-  2-4 s, so a fake gets about that long at the desktop.
+- **Models.** Default is `gemini-3.5-flash-lite`. Lite models are tried
+  first. If a call fails or is still waiting after 2.5 s, the next model
+  starts, and the first good answer wins. The chain is
+  `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` →
+  `gemini-flash-lite-latest` → `gemini-3.5-flash` →
+  `gemini-3-flash-preview` → `gemini-3.6-flash`.
+  A model that errors is skipped for 5 minutes. Override with
+  `GUARD_MODELS=a,b,c` in `guard.env`.
 - **Fails open by default.** No network, no quota, or a dark image means the
   unlock stands and the check is logged as skipped. Set `"guard_fail_closed":
   true` in `config.json` to lock back instead.
@@ -146,6 +151,27 @@ with a **Check now** button and the result of the last unlock.
   it off if that is not acceptable. Nothing is sent when it is off.
 - **Not a guarantee.** It catches phones, screens and prints. A good 3D mask or
   a very good video may still pass. Treat it as one more layer.
+
+## Agent API
+
+`facecam-lock` with a normal command is for you. `facecam-lock api` is for an
+agent. Every call prints one JSON object. `"ok": false` is a failure, and the
+error is also on stderr. Face samples and API keys are not included.
+
+```bash
+facecam-lock api tools
+facecam-lock api get
+facecam-lock api scan
+facecam-lock api stop
+facecam-lock api lock
+facecam-lock api guard '{"action":"status"}'
+facecam-lock api guard '{"action":"off"}'
+facecam-lock api person
+facecam-lock api person '{"action":"remove","id":"alex"}'
+```
+
+Enrollment, welcome photos, and the TPM boot switch stay on the commands in
+the sections above.
 
 ## How it works
 
@@ -189,6 +215,12 @@ deleted when used.
 
 TPM disk unlock without Secure Boot is the same kind of convenience. Your
 original LUKS passphrase stays as a fallback.
+
+## Support
+
+[Buy me a coffee](https://ko-fi.com/devshubh) if this saves you some time.
+
+Bugs, errors, or anything else: open **Contact** on [freepte.devshubh.me](https://freepte.devshubh.me). The message comes straight to me. You can also open an issue on this repo.
 
 ## License
 

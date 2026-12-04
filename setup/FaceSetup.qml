@@ -36,6 +36,7 @@ Item {
   property var people: []
   property var settings: ({})
   property var guard: ({})
+  property var cameras: []
   property bool loaded: false
   property string notice: ""
   property bool noticeError: false
@@ -145,6 +146,7 @@ Item {
       root.people = msg.people || []
       root.settings = msg.settings || ({})
       root.guard = msg.guard || ({})
+      root.cameras = msg.cameras || []
       root.loaded = true
       root.avatarVersion += 1
     } else if (msg.t === "guard") {
@@ -328,15 +330,9 @@ Item {
 
   function guardSummary() {
     var g = root.guard || ({})
-    if (g.lockdown) return "Locked back after a suspicious unlock. Type your password to resume face unlock"
-    if (!g.ready) return "Gemini double-checks each unlock is a live face. Needs a key: facecam-lock guard setup"
-    var last = g.last
-    if (!last) return "Gemini double-checks each unlock in the background and locks again if it was a photo or screen"
-    var v = last.verdict
-    if (last.action === "locked") return "Last check locked the session again" + (v ? " (" + v.attack + ")" : "")
-    if (last.action === "ok" && v) return "Last unlock checked: live person, " + Math.round(v.confidence * 100) + "% sure, " + (v.ms / 1000).toFixed(1) + " s"
-    if (last.action === "error") return "Last check couldn't run, so it was skipped"
-    return "Last check skipped: " + (last.note || "")
+    if (g.lockdown) return "Type your password to turn it back on"
+    if (root.settings.guard_enabled === true && !g.ready) return "Needs a Gemini key"
+    return ""
   }
 
   function fileUrl(path, version) {
@@ -698,7 +694,7 @@ Item {
                     }
                   }
                   Text {
-                    text: modelData.samples + " face samples" + (modelData.avatar ? " · welcome photo set" : "")
+                    text: modelData.samples + " samples"
                     color: root.muted
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
@@ -767,21 +763,65 @@ Item {
 
             SettingRow {
               title: "Face unlock"
-              detail: "Look at the camera to unlock; your password always works too"
+              detail: ""
               checked: root.settings.enable_face_unlock !== false
               onToggled: root.setSetting("enable_face_unlock", !checked)
             }
+
+            // One chip per camera that is plugged in. Hidden when there is only one.
+            Item {
+              visible: root.cameras.length > 1
+              width: parent.width
+              height: cameraChoices.implicitHeight
+              Text {
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Camera"
+                color: root.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+              }
+              Row {
+                id: cameraChoices
+                anchors.right: parent.right
+                spacing: Style.space(6)
+                Repeater {
+                  model: root.cameras
+                  Rectangle {
+                    readonly property bool on: modelData.name === root.settings.camera_choice
+                    width: camText.implicitWidth + Style.space(18)
+                    height: camText.implicitHeight + Style.space(10)
+                    radius: height / 2
+                    color: on ? root.accent : "transparent"
+                    border.width: 1
+                    border.color: on ? root.accent : Util.alpha(root.fg, 0.28)
+                    Text {
+                      id: camText
+                      anchors.centerIn: parent
+                      text: modelData.name
+                      color: on ? Color.background : root.fg
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.setSetting("camera_choice", modelData.name)
+                    }
+                  }
+                }
+              }
+            }
+
             SettingRow {
-              title: "Face lock at startup"
-              detail: root.bootUnlockConfigured
-                ? "Your disk unlocks with the TPM; this lock protects the session after boot"
-                : "Locks right after login. Turn on with disk unlock at boot, or you'll get both prompts"
+              title: "Lock after login"
+              detail: ""
               checked: root.settings.lock_on_startup === true
               onToggled: root.setSetting("lock_on_startup", !checked)
             }
 
             SettingRow {
-              title: "Anti-spoof check"
+              title: "Anti-spoof"
               detail: root.guardSummary()
               checked: root.settings.guard_enabled === true
               onToggled: root.setSetting("guard_enabled", !checked)
@@ -791,22 +831,10 @@ Item {
               visible: root.settings.guard_enabled === true
               width: parent.width
               height: guardTestButton.implicitHeight
-              Text {
-                anchors.left: parent.left
-                anchors.right: guardTestButton.left
-                anchors.rightMargin: Style.space(12)
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Hold a phone with your photo up to the camera to see it get caught"
-                elide: Text.ElideRight
-                color: root.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-              }
               Button {
                 id: guardTestButton
                 anchors.right: parent.right
-                text: "Check now"
-                iconText: "󰄀"
+                text: "Test"
                 bordered: true
                 foreground: root.fg
                 accent: root.accent
@@ -820,36 +848,20 @@ Item {
 
             Item {
               width: parent.width
-              height: Math.max(bootTexts.implicitHeight, bootButton.implicitHeight)
-              Column {
-                id: bootTexts
+              height: bootButton.implicitHeight
+              Text {
                 anchors.left: parent.left
-                anchors.right: bootButton.left
-                anchors.rightMargin: Style.space(12)
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(2)
-                Text {
-                  text: "Skip the disk password at boot"
-                  color: root.fg
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                }
-                Text {
-                  width: parent.width
-                  wrapMode: Text.WordWrap
-                  text: root.bootUnlockConfigured
-                    ? "On: the TPM unlocks the disk, then your face unlocks the session"
-                    : "The TPM unlocks the disk so you only see the face lock. Needs Secure Boot"
-                  color: root.muted
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                }
+                text: "Skip disk password"
+                color: root.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
               }
               Button {
                 id: bootButton
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.bootUnlockConfigured ? "Manage" : "Set up"
+                text: root.bootUnlockConfigured ? "On" : "Set up"
                 bordered: true
                 foreground: root.fg
                 accent: root.accent

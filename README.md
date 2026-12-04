@@ -9,6 +9,8 @@ A **Type password** button is always there.
 Enrollment is a native Omarchy overlay — **Setup → Security → Face Unlock** —
 driven by the same daemon that unlocks the session. There is no separate web app.
 
+[![Buy me a coffee](https://img.shields.io/badge/Donate-Buy%20me%20a%20coffee-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/devshubh)
+
 ![Face Unlock over the desktop](docs/ui.jpg)
 
 ## Install
@@ -216,9 +218,10 @@ deleted when used.
 TPM disk unlock without Secure Boot is the same kind of convenience. Your
 original LUKS passphrase stays as a fallback.
 
-## Support
+## Donate
 
-[Buy me a coffee](https://ko-fi.com/devshubh) if this saves you some time.
+If FaceCam Lock saves you time, you can
+[buy me a coffee on Ko-fi](https://ko-fi.com/devshubh).
 
 Bugs, errors, or anything else: open **Contact** on [freepte.devshubh.me](https://freepte.devshubh.me). The message comes straight to me. You can also open an issue on this repo.
 

@@ -32,6 +32,10 @@ def system_display_name() -> str:
 
 DEFAULT_SETTINGS = {
     "camera_index": 0,
+    # "external" uses a USB camera (Logitech first) whenever one is plugged in.
+    "camera_prefer": "external",
+    # Name of the camera picked in Face Unlock. Empty keeps the Logitech default.
+    "camera_choice": "",
     "threshold": 0.38,
     "max_attempts": 3,
     "attempt_timeout_sec": 2.2,

@@ -43,6 +43,8 @@ Item {
   property string previewFaceState: "scanning"
   property int faceAttempt: 1
   property int faceMaxAttempts: 3
+  property int cameraCount: 0
+  property string cameraName: ""
   property string pendingFaceCommand: ""
   property bool faceDaemonStartRequested: false
   property double faceEndedAt: 0
@@ -212,6 +214,8 @@ Item {
     avatarPath = msg.avatar || ""
     if (msg.attempt) faceAttempt = msg.attempt
     if (msg.max_attempts) faceMaxAttempts = msg.max_attempts
+    if (msg.camera_count !== undefined) cameraCount = msg.camera_count
+    if (msg.camera_name !== undefined) cameraName = msg.camera_name
     if (faceFailedState || faceState === "matched") faceEndedAt = Date.now()
     if (faceFailedState) {
       passwordPanelOpen = true
@@ -390,7 +394,10 @@ Item {
         faceAttempt: root.faceAttempt
         faceMaxAttempts: root.faceMaxAttempts
         passwordPanelOpen: root.passwordPanelOpen
+        cameraCount: root.cameraCount
+        cameraName: root.cameraName
         onRetryRequested: root.retryFace()
+        onCameraSwitchRequested: root.faceSend("camera_next")
         onPasswordTextEdited: function(password) { root.enteredPassword = password }
         onSubmitPassword: function(password) { root.submitPassword(password) }
         onClearFailureRequested: root.failureMessage = ""

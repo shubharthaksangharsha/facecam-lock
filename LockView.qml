@@ -26,6 +26,8 @@ Item {
   property int faceAttempt: 1
   property int faceMaxAttempts: 3
   property bool passwordPanelOpen: false
+  property int cameraCount: 0
+  property string cameraName: ""
 
   readonly property string placeholderText: "Enter Password"
   readonly property int fieldWidth: 381
@@ -74,6 +76,7 @@ Item {
   signal wakeRequested()
   signal passwordPanelRequested()
   signal retryRequested()
+  signal cameraSwitchRequested()
 
   // Four rounded L-shaped corners: the viewfinder and the small "no face" icon.
   component Corners: Item {
@@ -594,6 +597,38 @@ Item {
           borderSpec: root.matched ? Border.flat(root.accentColor, 3)
             : root.faceFailed ? Border.flat(root.softError, 2)
             : Border.hyprlandActiveSpec(root.accentColor, 2)
+        }
+
+        // Flip, only when a second camera is plugged in. It does not name the camera.
+        Rectangle {
+          id: cameraSwitch
+          visible: root.cameraCount > 1 && !root.matched
+          z: 3
+          width: Math.max(Style.space(34), Math.round(cameraFrame.boxSize * 0.16))
+          height: width
+          radius: width / 2
+          x: Style.space(10)
+          y: cameraFrame.boxSize - height - Style.space(10)
+          color: Util.alpha(Color.background, 0.72)
+          border.width: 1
+          border.color: Util.alpha(Color.lock.text, cameraSwitchArea.containsMouse ? 0.55 : 0.22)
+
+          Text {
+            anchors.centerIn: parent
+            text: "⇄"
+            color: Color.lock.text
+            font.pixelSize: Math.round(parent.width * 0.46)
+          }
+
+          MouseArea {
+            id: cameraSwitchArea
+            anchors.fill: parent
+            anchors.margins: -8
+            enabled: root.inputEnabled && cameraSwitch.visible
+            hoverEnabled: true
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: root.cameraSwitchRequested()
+          }
         }
 
         // Check badge on a match.

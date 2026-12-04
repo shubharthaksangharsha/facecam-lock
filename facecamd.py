@@ -22,12 +22,14 @@ Files in $XDG_RUNTIME_DIR/facecam-lock (tmpfs):
   unlock.token  written on a successful match, consumed by the PAM helper
 """
 
+import fcntl
 import glob
 import json
 import os
 import secrets
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -81,6 +83,86 @@ ENROLL_TIME_LIMIT_SEC = 45.0
 ENROLL_POSE_MAX_SEC = 6.0
 ENROLL_CAPTURE_GAP_SEC = 0.35
 SETTABLE = {"enable_face_unlock": bool, "lock_on_startup": bool, "guard_enabled": bool, "guard_fail_closed": bool}
+
+# VIDIOC_QUERYCAP. Metadata nodes (the laptop's /dev/video1) share the camera's
+# name but do not capture, so the lock screen must not offer them as a switch.
+VIDIOC_QUERYCAP = 0x80685600
+V4L2_CAP_VIDEO_CAPTURE = 0x00000001
+V4L2_CAP_DEVICE_CAPS = 0x80000000
+_BUILTIN_HINTS = ("integrated", "built-in", "builtin", "laptop")
+_LOGITECH_HINTS = ("logitech", "brio", "c920", "c922", "c930", "c270", "streamcam")
+
+
+def list_cameras():
+    """Capture devices only, in /dev/videoN order."""
+    found = []
+    nodes = sorted(glob.glob("/dev/video*"), key=lambda path: int(path.rsplit("video", 1)[-1]))
+    for path in nodes:
+        try:
+            index = int(path.rsplit("video", 1)[-1])
+            buf = bytearray(104)
+            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
+            finally:
+                os.close(fd)
+        except (OSError, ValueError):
+            continue
+        caps, device_caps = struct.unpack_from("<II", buf, 84)
+        use = device_caps if caps & V4L2_CAP_DEVICE_CAPS else caps
+        if not (use & V4L2_CAP_VIDEO_CAPTURE):
+            continue
+        name = buf[16:48].split(b"\x00", 1)[0].decode("utf-8", "replace").strip()
+        low = name.lower()
+        external = not any(hint in low for hint in _BUILTIN_HINTS)
+        found.append({"index": index, "name": name, "external": external, "label": camera_label(name, external)})
+    return found
+
+
+def camera_label(name: str, external: bool) -> str:
+    low = name.lower()
+    if any(hint in low for hint in _LOGITECH_HINTS):
+        return "Logitech"
+    if not external:
+        return "Laptop"
+    short = name.split(":")[0].strip()
+    return (short or "USB camera")[:18]
+
+
+def preferred_label(settings) -> str:
+    """The camera the user clicked. Empty means Logitech when it is plugged in."""
+    choice = str(settings.get("camera_choice") or "")
+    if choice:
+        return choice
+    if settings.get("camera_prefer") == "builtin":
+        return "Laptop"
+    return "Logitech"
+
+
+def pick_camera(devices, settings, override):
+    """The clicked camera, or the Logitech while it is plugged in. A lock-screen flip wins for that unlock."""
+    if override is not None and any(device["index"] == override for device in devices):
+        return override
+    wanted = preferred_label(settings)
+    named = [device for device in devices if device["label"] == wanted]
+    if named:
+        return named[0]["index"]
+    # The chosen camera is unplugged. Logitech if present, otherwise the laptop.
+    logitech = [device for device in devices if device["label"] == "Logitech"]
+    if logitech:
+        return logitech[0]["index"]
+    builtin = [device for device in devices if not device["external"]]
+    if builtin:
+        return builtin[0]["index"]
+    return devices[0]["index"] if devices else 0
+
+
+def active_label(devices, settings) -> str:
+    if not devices:
+        return ""
+    index = pick_camera(devices, settings, None)
+    current = next((device for device in devices if device["index"] == index), devices[0])
+    return current["label"]
 
 cv2.setNumThreads(max(1, min(4, os.cpu_count() or 1)))
 
@@ -292,6 +374,10 @@ class Scanner:
         self.recognizer = FaceRecognizer()
         self.camera = CameraManager()
         self.sentinel = Sentinel(hub, self.storage)
+        self.cameras = []
+        # Set by the lock-screen flip button. A new lock (rescan) clears it,
+        # so the default — Logitech, when it is plugged in — comes back.
+        self.camera_override = None
         self.lock = threading.Lock()
         self.thread = None
         self.cancel = threading.Event()
@@ -403,8 +489,8 @@ class Scanner:
         max_attempts = max(1, int(settings.get("max_attempts", 3)))
         timeout = max(0.5, float(settings.get("attempt_timeout_sec", 2.2)))
         threshold = float(settings.get("threshold", 0.38))
-        cam_idx = int(settings.get("camera_index", 0))
-        base = {"display_name": name, "max_attempts": max_attempts}
+        cam_idx = self.resolve_camera(settings)
+        base = {"display_name": name, "max_attempts": max_attempts, **self.camera_fields(cam_idx)}
         if owner and owner["avatar"]:
             # Sent up front so the lock screen can decode it before a match.
             base["avatar"] = owner["avatar"]
@@ -524,6 +610,34 @@ class Scanner:
             if not restart:
                 return
 
+    def resolve_camera(self, settings) -> int:
+        self.cameras = list_cameras()
+        return pick_camera(self.cameras, settings, self.camera_override)
+
+    def camera_fields(self, index: int) -> dict:
+        current = next((device for device in self.cameras if device["index"] == index), None)
+        return {
+            "camera_count": len(self.cameras),
+            "camera_name": current["label"] if current else "",
+            "camera_index": index,
+        }
+
+    def cycle_camera(self):
+        """Flip to the other capture device and scan again. Hidden when there is only one."""
+        if self.mode == "enroll" and self.scanning:
+            return
+        devices = list_cameras()
+        if len(devices) < 2:
+            return
+        self.cameras = devices
+        current = pick_camera(devices, self.storage.get_settings(), self.camera_override)
+        order = [device["index"] for device in devices]
+        nxt = order[(order.index(current) + 1) % len(order)] if current in order else order[0]
+        self.camera_override = nxt
+        chosen = next(device for device in devices if device["index"] == nxt)
+        log(f"camera -> {chosen['label']} (/dev/video{nxt})")
+        self.request(force=True)
+
     def _guard_frames(self, cancel: threading.Event, first, seq: int, count: int):
         """The matched frame plus a few more over ~0.6 s: movement is the best tell between a
         person and a picture of one. Runs after the token is written, so it costs the unlock nothing."""
@@ -546,7 +660,7 @@ class Scanner:
         if self.scanning:
             return {"ok": False, "message": "Busy. Try again in a moment"}
         settings = self.storage.get_settings()
-        if not self._open_camera(int(settings.get("camera_index", 0))):
+        if not self._open_camera(self.resolve_camera(settings)):
             return {"ok": False, "message": "Couldn't open the camera"}
         frames = []
         try:
@@ -587,7 +701,7 @@ class Scanner:
     def _enroll(self, cancel: threading.Event, person_id: str, name: str, base: dict):
         settings = self.storage.get_settings()
         self._enroll_msg(state="starting", message="Starting camera…", count=0, **base)
-        if not self._open_camera(int(settings.get("camera_index", 0))):
+        if not self._open_camera(self.resolve_camera(settings)):
             self._enroll_msg(state="error", message="Camera unavailable", **base)
             return
 
@@ -683,7 +797,12 @@ class Scanner:
             "people": [{"id": p["id"], "name": p["display_name"], "owner": p["id"] == "owner",
                         "samples": len(p["profile"].get("exemplars", [])), "avatar": p["avatar"] or ""}
                        for p in self.storage.list_people()],
-            "settings": {key: bool(settings.get(key, False)) for key in SETTABLE},
+            "settings": {
+                **{key: bool(settings.get(key, False)) for key in SETTABLE},
+                "camera_choice": active_label(list_cameras(), settings),
+            },
+            "cameras": [{"index": device["index"], "name": device["label"], "external": device["external"]}
+                        for device in list_cameras()],
             "guard": self.sentinel.info(),
         }
 
@@ -727,6 +846,13 @@ class Scanner:
             return {"ok": ok, "message": "Removed" if ok else "Nothing to remove"}
         if cmd == "set":
             key = req.get("key")
+            if key == "camera_choice":
+                value = str(req.get("value") or "").strip()[:18]
+                if not value:
+                    return {"ok": False, "message": "Unknown camera"}
+                self.camera_override = None
+                storage.save_settings({"camera_choice": value})
+                return {"ok": True, "message": ""}
             if key not in SETTABLE:
                 return {"ok": False, "message": "Unknown setting"}
             if key == "guard_enabled" and req.get("value"):
@@ -764,7 +890,11 @@ class Server:
                     if cmd == "scan":
                         self.scanner.request()
                     elif cmd == "rescan":
+                        # A fresh lock goes back to the default camera.
+                        self.scanner.camera_override = None
                         self.scanner.request(force=True)
+                    elif cmd == "camera_next":
+                        self.scanner.cycle_camera()
                     elif cmd == "stop":
                         self.scanner.stop()
                     elif cmd == "status":

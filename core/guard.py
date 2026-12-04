@@ -28,11 +28,19 @@ from core.storage import CONFIG_DIR
 HOST = "generativelanguage.googleapis.com"
 KEYS_PATH = CONFIG_DIR / "guard.env"
 
-# Benchmarked on spoof / live frames: gemini-3.5-flash was right every time with the highest
-# confidence; gemini-3-flash-preview is ~1 s quicker and also right. The flash-lite models
-# false-alarmed or timed out, so they are only a last resort. A model that errors or is slow
-# is skipped for a few minutes.
-DEFAULT_MODELS = ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"]
+# First model is the default. The rest run only if it errors, is out of quota,
+# or is still silent after HEDGE_SEC. A model that fails is skipped for a few minutes.
+# Lite models go first: they are the fast, cheap check. 3.5-flash-lite is the
+# default. 2.5-flash-lite is left out — it treated a photo of a face as a live
+# person. The full flash models are only the backup when every lite call fails.
+DEFAULT_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.6-flash",
+]
 
 FRAME_WIDTH = 768
 FRAME_QUALITY = 82
@@ -163,7 +171,7 @@ class Guard:
         self._pool_lock = threading.Lock()
         self._cooldown: Dict[str, float] = {}
         self._rested: Dict[str, float] = {}
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="guard")
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=len(self.models) + 1, thread_name_prefix="guard")
 
     @property
     def ready(self) -> bool:
@@ -301,7 +309,8 @@ class Guard:
                 except (GuardError, OSError, http.client.HTTPException) as e:
                     errors.append(str(e))
                     self._cooldown[model] = time.time() + COOLDOWN_SEC
-                    if queue and not pending:
+                    # API error, quota, or a bad answer: start the next model now.
+                    if queue:
                         launch()
                     continue
                 self._cooldown.pop(model, None)

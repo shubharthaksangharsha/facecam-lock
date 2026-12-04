@@ -9,7 +9,7 @@ A **Type password** button is always there.
 Enrollment is a native Omarchy overlay — **Setup → Security → Face Unlock** —
 driven by the same daemon that unlocks the session. There is no separate web app.
 
-[![Buy me a coffee](https://img.shields.io/badge/Donate-Buy%20me%20a%20coffee-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/devshubh)
+<a href="https://ko-fi.com/devshubh"><img src="docs/donate.svg" alt="Buy me a coffee on Ko-fi"></a>
 
 ![Face Unlock over the desktop](docs/ui.jpg)
 
